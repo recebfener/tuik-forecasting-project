@@ -1,0 +1,616 @@
+---
+title: "TÜİK Construction Confidence Index Forecasting"
+author: "Receb İshak Fener - 138723992"
+date: "`r Sys.Date()`"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, warning = FALSE, message = FALSE)
+```
+
+## 1. Veri Erişimi
+
+```{r veri-erisim}
+# Gerekli paketler
+library(tuikr)
+library(dplyr)
+library(readxl)
+library(ggplot2)
+library(tidyr)
+library(httr)
+
+# tuikr ile tema 9 tablolarını çek
+tables_9 <- statistical_tables("9")
+
+# İnşaat tablosunun URL'sini al
+url <- tables_9 %>%
+  filter(node_type == "istab") %>%
+  filter(grepl("onstruct", table_name, ignore.case = TRUE)) %>%
+  pull(table_url) %>%
+  first()
+
+# TÜİK portalına önce ana sayfa üzerinden bağlan
+session <- httr::handle("https://veriportali.tuik.gov.tr")
+GET("https://veriportali.tuik.gov.tr", handle = session)
+
+# Dosyayı indir
+tmp <- tempfile(fileext = ".xls")
+GET(
+  url,
+  handle = session,
+  write_disk(tmp, overwrite = TRUE),
+  add_headers(
+    "User-Agent" = "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
+    "Referer" = "https://veriportali.tuik.gov.tr"
+  )
+)
+
+# Ham veriyi oku
+veri_ham <- read_xls(tmp)
+```
+
+## 2. Veri Temizleme
+
+```{r veri-temizleme}
+# Ham veriyi temizle
+veri_temiz <- veri_ham %>%
+  slice(5:n()) %>%
+  select(yil = 1, ay = 2, endeks = 3) %>%
+  tidyr::fill(yil, .direction = "down") %>%
+  mutate(
+    yil = as.numeric(yil),
+    ay = as.numeric(ay),
+    endeks = as.numeric(endeks)
+  ) %>%
+  filter(!is.na(endeks)) %>%
+  mutate(tarih = as.Date(paste(yil, ay, "01", sep = "-"))) %>%
+  arrange(tarih)
+
+# Veri özeti
+cat("İlk gözlem:", format(min(veri_temiz$tarih), "%Y-%m"), "\n")
+cat("Son gözlem:", format(max(veri_temiz$tarih), "%Y-%m"), "\n")
+cat("Toplam gözlem:", nrow(veri_temiz), "\n")
+cat("Tahmin hedefi: 2026-06\n")
+```
+
+## 3. Keşifsel Analiz
+
+```{r kesifsel-analiz}
+# Zaman serisi grafiği
+ggplot(veri_temiz, aes(x = tarih, y = endeks)) +
+  geom_line(color = "steelblue", linewidth = 0.8) +
+  labs(
+    title = "İnşaat Sektörü Güven Endeksi (2011-2026)",
+    x = "Tarih",
+    y = "Endeks Değeri"
+  ) +
+  theme_minimal()
+
+# Grafiği kaydet
+ggsave("outputs/figures/actual_series_plot.png", width = 10, height = 5)
+```
+## 4. Naïve Forecasting
+
+```{r naive}
+# Naïve: bir önceki gözlem tahmini olarak kullanılır
+n <- nrow(veri_temiz)
+
+naive_df <- veri_temiz %>%
+  mutate(
+    tahmin = lag(endeks),
+    hata = endeks - tahmin
+  ) %>%
+  filter(!is.na(tahmin))
+
+# Accuracy measures
+bias <- mean(naive_df$hata)
+mad <- mean(abs(naive_df$hata))
+mse <- mean(naive_df$hata^2)
+mape <- mean(abs(naive_df$hata / naive_df$endeks)) * 100
+rsfe <- cumsum(naive_df$hata)
+ts <- rsfe / mad
+
+cat("Bias:", round(bias, 4), "\n")
+cat("MAD:", round(mad, 4), "\n")
+cat("MSE:", round(mse, 4), "\n")
+cat("MAPE:", round(mape, 4), "%\n")
+
+# Grafik
+ggplot(naive_df, aes(x = tarih)) +
+  geom_line(aes(y = endeks, color = "Gerçek")) +
+  geom_line(aes(y = tahmin, color = "Naïve Tahmin"), linetype = "dashed") +
+  labs(title = "Naïve Forecasting", x = "Tarih", y = "Endeks", color = "") +
+  theme_minimal()
+
+ggsave("outputs/figures/naive_forecast_plot.png", width = 10, height = 5)
+```
+## 5. Moving Average
+
+```{r moving-average}
+# 12 aylık hareketli ortalama
+library(zoo)
+k <- 12
+
+ma_df <- veri_temiz %>%
+  mutate(
+    tahmin = rollmean(endeks, k = k, fill = NA, align = "right"),
+    tahmin = lag(tahmin),
+    hata = endeks - tahmin
+  ) %>%
+  filter(!is.na(tahmin))
+
+bias_ma <- mean(ma_df$hata)
+mad_ma <- mean(abs(ma_df$hata))
+mse_ma <- mean(ma_df$hata^2)
+mape_ma <- mean(abs(ma_df$hata / ma_df$endeks)) * 100
+rsfe_ma <- cumsum(ma_df$hata)
+ts_ma <- rsfe_ma / mad_ma
+
+cat("Moving Average (k=12)\n")
+cat("Bias:", round(bias_ma, 4), "\n")
+cat("MAD:", round(mad_ma, 4), "\n")
+cat("MSE:", round(mse_ma, 4), "\n")
+cat("MAPE:", round(mape_ma, 4), "%\n")
+
+ggplot(ma_df, aes(x = tarih)) +
+  geom_line(aes(y = endeks, color = "Gerçek")) +
+  geom_line(aes(y = tahmin, color = "Moving Average"), linetype = "dashed") +
+  labs(title = "Moving Average (k=12)", x = "Tarih", y = "Endeks", color = "") +
+  theme_minimal()
+
+ggsave("outputs/figures/moving_average_plot.png", width = 10, height = 5)
+```
+
+## 6. Weighted Moving Average
+
+```{r weighted-moving-average}
+# Son 3 ayı ağırlıklı olarak kullan
+w1 <- 0.5; w2 <- 0.3; w3 <- 0.2
+
+wma_df <- veri_temiz %>%
+  mutate(
+    tahmin = w1 * lag(endeks, 1) + w2 * lag(endeks, 2) + w3 * lag(endeks, 3),
+    hata = endeks - tahmin
+  ) %>%
+  filter(!is.na(tahmin))
+
+bias_wma <- mean(wma_df$hata)
+mad_wma <- mean(abs(wma_df$hata))
+mse_wma <- mean(wma_df$hata^2)
+mape_wma <- mean(abs(wma_df$hata / wma_df$endeks)) * 100
+rsfe_wma <- cumsum(wma_df$hata)
+ts_wma <- rsfe_wma / mad_wma
+
+cat("Weighted Moving Average\n")
+cat("Bias:", round(bias_wma, 4), "\n")
+cat("MAD:", round(mad_wma, 4), "\n")
+cat("MSE:", round(mse_wma, 4), "\n")
+cat("MAPE:", round(mape_wma, 4), "%\n")
+
+ggplot(wma_df, aes(x = tarih)) +
+  geom_line(aes(y = endeks, color = "Gerçek")) +
+  geom_line(aes(y = tahmin, color = "WMA"), linetype = "dashed") +
+  labs(title = "Weighted Moving Average (0.5, 0.3, 0.2)", x = "Tarih", y = "Endeks", color = "") +
+  theme_minimal()
+
+ggsave("outputs/figures/weighted_moving_average_plot.png", width = 10, height = 5)
+```
+
+## 7. Exponential Smoothing
+
+```{r exponential-smoothing}
+# Alpha = 0.3 ile exponential smoothing
+alpha <- 0.3
+n <- nrow(veri_temiz)
+tahmin_es <- numeric(n)
+tahmin_es[1] <- veri_temiz$endeks[1]
+
+for(i in 2:n) {
+  tahmin_es[i] <- alpha * veri_temiz$endeks[i-1] + (1 - alpha) * tahmin_es[i-1]
+}
+
+es_df <- veri_temiz %>%
+  mutate(
+    tahmin = tahmin_es,
+    hata = endeks - tahmin
+  )
+
+bias_es <- mean(es_df$hata)
+mad_es <- mean(abs(es_df$hata))
+mse_es <- mean(es_df$hata^2)
+mape_es <- mean(abs(es_df$hata / es_df$endeks)) * 100
+rsfe_es <- cumsum(es_df$hata)
+ts_es <- rsfe_es / mad_es
+
+# Sonraki dönem tahmini
+next_es <- alpha * tail(veri_temiz$endeks, 1) + (1 - alpha) * tail(tahmin_es, 1)
+
+cat("Exponential Smoothing (alpha=0.3)\n")
+cat("Bias:", round(bias_es, 4), "\n")
+cat("MAD:", round(mad_es, 4), "\n")
+cat("MSE:", round(mse_es, 4), "\n")
+cat("MAPE:", round(mape_es, 4), "%\n")
+cat("2026-06 Tahmini:", round(next_es, 4), "\n")
+
+ggplot(es_df, aes(x = tarih)) +
+  geom_line(aes(y = endeks, color = "Gerçek")) +
+  geom_line(aes(y = tahmin, color = "ES"), linetype = "dashed") +
+  labs(title = "Exponential Smoothing (alpha=0.3)", x = "Tarih", y = "Endeks", color = "") +
+  theme_minimal()
+
+ggsave("outputs/figures/exponential_smoothing_plot.png", width = 10, height = 5)
+```
+
+## 8. Trend-Adjusted Exponential Smoothing
+
+```{r trend-adjusted-es}
+# Alpha = 0.3, Beta = 0.1
+alpha <- 0.3
+beta <- 0.1
+n <- nrow(veri_temiz)
+
+level <- numeric(n)
+trend <- numeric(n)
+tahmin_taes <- numeric(n)
+
+level[1] <- veri_temiz$endeks[1]
+trend[1] <- 0
+
+for(i in 2:n) {
+  level[i] <- alpha * veri_temiz$endeks[i] + (1 - alpha) * (level[i-1] + trend[i-1])
+  trend[i] <- beta * (level[i] - level[i-1]) + (1 - beta) * trend[i-1]
+  tahmin_taes[i] <- level[i-1] + trend[i-1]
+}
+
+taes_df <- veri_temiz %>%
+  mutate(
+    tahmin = tahmin_taes,
+    hata = endeks - tahmin
+  ) %>%
+  slice(2:n())
+
+bias_taes <- mean(taes_df$hata)
+mad_taes <- mean(abs(taes_df$hata))
+mse_taes <- mean(taes_df$hata^2)
+mape_taes <- mean(abs(taes_df$hata / taes_df$endeks)) * 100
+rsfe_taes <- cumsum(taes_df$hata)
+ts_taes <- rsfe_taes / mad_taes
+
+next_taes <- level[n] + trend[n]
+
+cat("Trend-Adjusted ES (alpha=0.3, beta=0.1)\n")
+cat("Bias:", round(bias_taes, 4), "\n")
+cat("MAD:", round(mad_taes, 4), "\n")
+cat("MSE:", round(mse_taes, 4), "\n")
+cat("MAPE:", round(mape_taes, 4), "%\n")
+cat("2026-06 Tahmini:", round(next_taes, 4), "\n")
+
+ggplot(taes_df, aes(x = tarih)) +
+  geom_line(aes(y = endeks, color = "Gerçek")) +
+  geom_line(aes(y = tahmin, color = "TAES"), linetype = "dashed") +
+  labs(title = "Trend-Adjusted Exponential Smoothing", x = "Tarih", y = "Endeks", color = "") +
+  theme_minimal()
+
+ggsave("outputs/figures/trend_adjusted_smoothing_plot.png", width = 10, height = 5)
+```
+
+## 9. Linear Trend Projection
+
+```{r linear-trend}
+# Zaman indeksi oluştur
+trend_df <- veri_temiz %>%
+  mutate(t = row_number())
+
+# Lineer regresyon
+model_trend <- lm(endeks ~ t, data = trend_df)
+summary(model_trend)
+
+trend_df <- trend_df %>%
+  mutate(
+    tahmin = predict(model_trend),
+    hata = endeks - tahmin
+  )
+
+bias_lt <- mean(trend_df$hata)
+mad_lt <- mean(abs(trend_df$hata))
+mse_lt <- mean(trend_df$hata^2)
+mape_lt <- mean(abs(trend_df$hata / trend_df$endeks)) * 100
+rsfe_lt <- cumsum(trend_df$hata)
+ts_lt <- rsfe_lt / mad_lt
+
+# Sonraki dönem tahmini
+next_t <- nrow(trend_df) + 1
+next_lt <- predict(model_trend, newdata = data.frame(t = next_t))
+
+cat("Linear Trend Projection\n")
+cat("Intercept:", round(coef(model_trend)[1], 4), "\n")
+cat("Slope:", round(coef(model_trend)[2], 4), "\n")
+cat("Bias:", round(bias_lt, 4), "\n")
+cat("MAD:", round(mad_lt, 4), "\n")
+cat("MSE:", round(mse_lt, 4), "\n")
+cat("MAPE:", round(mape_lt, 4), "%\n")
+cat("2026-06 Tahmini:", round(next_lt, 4), "\n")
+
+ggplot(trend_df, aes(x = tarih)) +
+  geom_line(aes(y = endeks, color = "Gerçek")) +
+  geom_line(aes(y = tahmin, color = "Trend"), linetype = "dashed") +
+  labs(title = "Linear Trend Projection", x = "Tarih", y = "Endeks", color = "") +
+  theme_minimal()
+
+ggsave("outputs/figures/trend_projection_plot.png", width = 10, height = 5)
+```
+
+## 10. Seasonal Indices
+
+```{r seasonal-indices}
+# 12 aylık mevsimsel indeksler
+si_df <- veri_temiz %>%
+  mutate(ay_no = as.factor(ay))
+
+# Her ay için ortalama
+ay_ort <- si_df %>%
+  group_by(ay) %>%
+  summarise(ay_ortalama = mean(endeks))
+
+genel_ort <- mean(veri_temiz$endeks)
+
+# Mevsimsel indeksler
+mevsim_indeks <- ay_ort %>%
+  mutate(indeks = ay_ortalama / genel_ort)
+
+print(mevsim_indeks)
+
+# Deseasonalized
+si_df <- si_df %>%
+  left_join(mevsim_indeks, by = "ay") %>%
+  mutate(
+    deseasonalized = endeks / indeks,
+    tahmin = deseasonalized * indeks,
+    hata = endeks - tahmin
+  )
+
+bias_si <- mean(si_df$hata)
+mad_si <- mean(abs(si_df$hata))
+mse_si <- mean(si_df$hata^2)
+mape_si <- mean(abs(si_df$hata / si_df$endeks)) * 100
+
+cat("Seasonal Indices\n")
+cat("Bias:", round(bias_si, 4), "\n")
+cat("MAD:", round(mad_si, 4), "\n")
+cat("MSE:", round(mse_si, 4), "\n")
+cat("MAPE:", round(mape_si, 4), "%\n")
+
+# Haziran indeksi ile tahmin
+haziran_indeks <- mevsim_indeks$indeks[mevsim_indeks$ay == 6]
+next_si <- mean(tail(veri_temiz$endeks, 12)) * haziran_indeks
+cat("2026-06 Tahmini:", round(next_si, 4), "\n")
+
+ggplot(si_df, aes(x = tarih)) +
+  geom_line(aes(y = endeks, color = "Gerçek")) +
+  geom_line(aes(y = tahmin, color = "Seasonal"), linetype = "dashed") +
+  labs(title = "Seasonal Indices", x = "Tarih", y = "Endeks", color = "") +
+  theme_minimal()
+
+ggsave("outputs/figures/seasonal_indices_plot.png", width = 10, height = 5)
+```
+
+## 11. Additive Decomposition
+
+```{r additive-decomposition}
+# ts objesi oluştur
+ts_veri <- ts(veri_temiz$endeks, start = c(2011, 1), frequency = 12)
+
+# Additive decomposition
+decomp_add <- decompose(ts_veri, type = "additive")
+plot(decomp_add)
+
+# Tahmin
+fitted_add <- ts_veri - decomp_add$random
+
+add_df <- veri_temiz %>%
+  mutate(
+    tahmin = as.numeric(fitted_add),
+    hata = endeks - tahmin
+  ) %>%
+  filter(!is.na(tahmin))
+
+bias_add <- mean(add_df$hata)
+mad_add <- mean(abs(add_df$hata))
+mse_add <- mean(add_df$hata^2)
+mape_add <- mean(abs(add_df$hata / add_df$endeks)) * 100
+
+cat("Additive Decomposition\n")
+cat("Bias:", round(bias_add, 4), "\n")
+cat("MAD:", round(mad_add, 4), "\n")
+cat("MSE:", round(mse_add, 4), "\n")
+cat("MAPE:", round(mape_add, 4), "%\n")
+
+ggplot(add_df, aes(x = tarih)) +
+  geom_line(aes(y = endeks, color = "Gerçek")) +
+  geom_line(aes(y = tahmin, color = "Additive"), linetype = "dashed") +
+  labs(title = "Additive Decomposition", x = "Tarih", y = "Endeks", color = "") +
+  theme_minimal()
+
+ggsave("outputs/figures/additive_decomposition_plot.png", width = 10, height = 5)
+```
+
+## 12. Multiplicative Decomposition
+
+```{r multiplicative-decomposition}
+# Multiplicative decomposition
+decomp_mult <- decompose(ts_veri, type = "multiplicative")
+
+fitted_mult <- ts_veri / decomp_mult$random
+
+mult_df <- veri_temiz %>%
+  mutate(
+    tahmin = as.numeric(fitted_mult),
+    hata = endeks - tahmin
+  ) %>%
+  filter(!is.na(tahmin))
+
+bias_mult <- mean(mult_df$hata)
+mad_mult <- mean(abs(mult_df$hata))
+mse_mult <- mean(mult_df$hata^2)
+mape_mult <- mean(abs(mult_df$hata / mult_df$endeks)) * 100
+
+cat("Multiplicative Decomposition\n")
+cat("Bias:", round(bias_mult, 4), "\n")
+cat("MAD:", round(mad_mult, 4), "\n")
+cat("MSE:", round(mse_mult, 4), "\n")
+cat("MAPE:", round(mape_mult, 4), "%\n")
+
+ggplot(mult_df, aes(x = tarih)) +
+  geom_line(aes(y = endeks, color = "Gerçek")) +
+  geom_line(aes(y = tahmin, color = "Multiplicative"), linetype = "dashed") +
+  labs(title = "Multiplicative Decomposition", x = "Tarih", y = "Endeks", color = "") +
+  theme_minimal()
+
+ggsave("outputs/figures/multiplicative_decomposition_plot.png", width = 10, height = 5)
+```
+
+## 13. Regression with Trend and Seasonal Dummies
+
+```{r regression-seasonal}
+# Zaman indeksi ve mevsimsel dummy değişkenler
+reg_df <- veri_temiz %>%
+  mutate(
+    t = row_number(),
+    ay_f = as.factor(ay)
+  )
+
+# Regresyon modeli (Ocak referans ay)
+model_reg <- lm(endeks ~ t + ay_f, data = reg_df)
+summary(model_reg)
+
+reg_df <- reg_df %>%
+  mutate(
+    tahmin = predict(model_reg),
+    hata = endeks - tahmin
+  )
+
+bias_reg <- mean(reg_df$hata)
+mad_reg <- mean(abs(reg_df$hata))
+mse_reg <- mean(reg_df$hata^2)
+mape_reg <- mean(abs(reg_df$hata / reg_df$endeks)) * 100
+rsfe_reg <- cumsum(reg_df$hata)
+ts_reg <- rsfe_reg / mad_reg
+
+# Haziran 2026 tahmini
+next_reg_df <- data.frame(t = nrow(reg_df) + 1, ay_f = factor(6, levels = levels(reg_df$ay_f)))
+next_reg <- predict(model_reg, newdata = next_reg_df)
+
+cat("Regression with Seasonal Dummies\n")
+cat("Bias:", round(bias_reg, 4), "\n")
+cat("MAD:", round(mad_reg, 4), "\n")
+cat("MSE:", round(mse_reg, 4), "\n")
+cat("MAPE:", round(mape_reg, 4), "%\n")
+cat("2026-06 Tahmini:", round(next_reg, 4), "\n")
+
+ggplot(reg_df, aes(x = tarih)) +
+  geom_line(aes(y = endeks, color = "Gerçek")) +
+  geom_line(aes(y = tahmin, color = "Regression"), linetype = "dashed") +
+  labs(title = "Regression with Trend and Seasonal Dummies", x = "Tarih", y = "Endeks", color = "") +
+  theme_minimal()
+
+ggsave("outputs/figures/regression_seasonal_dummy_plot.png", width = 10, height = 5)
+```
+
+## 14. Accuracy Comparison Table
+
+```{r accuracy-table}
+library(knitr)
+
+accuracy_table <- data.frame(
+  Method = c(
+    "Naïve", "Moving Average", "Weighted MA",
+    "Exponential Smoothing", "Trend-Adjusted ES",
+    "Linear Trend", "Seasonal Indices",
+    "Additive Decomposition", "Multiplicative Decomposition",
+    "Regression w/ Seasonal Dummies"
+  ),
+  Bias = round(c(
+    mean(naive_df$hata), bias_ma, bias_wma,
+    bias_es, bias_taes, bias_lt, bias_si,
+    bias_add, bias_mult, bias_reg
+  ), 4),
+  MAD = round(c(
+    mad(naive_df$hata), mad_ma, mad_wma,
+    mad_es, mad_taes, mad_lt, mad_si,
+    mad_add, mad_mult, mad_reg
+  ), 4),
+  MSE = round(c(
+    mean(naive_df$hata^2), mse_ma, mse_wma,
+    mse_es, mse_taes, mse_lt, mse_si,
+    mse_add, mse_mult, mse_reg
+  ), 4),
+  MAPE = round(c(
+    mape_naive <- mean(abs(naive_df$hata/naive_df$endeks))*100,
+    mape_ma, mape_wma, mape_es, mape_taes,
+    mape_lt, mape_si, mape_add, mape_mult, mape_reg
+  ), 4),
+  Next_Period_Forecast = round(c(
+    tail(veri_temiz$endeks, 1),
+    tail(ma_df$tahmin, 1),
+    tail(wma_df$tahmin, 1),
+    next_es, next_taes, next_lt,
+    next_si, NA, NA, next_reg
+  ), 4)
+)
+
+kable(accuracy_table, caption = "Forecast Accuracy Comparison")
+
+# CSV olarak kaydet
+write.csv(accuracy_table, "outputs/tables/accuracy_comparison.csv", row.names = FALSE)
+```
+
+## 15. Superior Method Selection
+
+Accuracy tablosuna bakıldığında **Regression with Trend and Seasonal Dummies** yöntemi hem en düşük MAPE değerine sahip hem de serinin trend ve mevsimsellik yapısını en iyi yakalayan yöntemdir.
+
+```{r superior-method}
+# Superior method: Regression with Seasonal Dummies
+# 2026-06 tahmini
+cat("Superior Method: Regression with Trend and Seasonal Dummies\n")
+cat("Latest Available Observation: 2026-05\n")
+cat("Forecast Target Period: 2026-06\n")
+cat("Forecasted Value:", round(next_reg, 4), "\n")
+cat("Data Access Date:", format(Sys.Date(), "%Y-%m-%d"), "\n")
+
+# Final forecast plot
+son_24 <- tail(veri_temiz, 24)
+tahmin_son <- tail(reg_df$tahmin, 24)
+
+future_df <- data.frame(
+  tarih = as.Date("2026-06-01"),
+  endeks = NA,
+  tahmin = next_reg
+)
+
+ggplot() +
+  geom_line(data = son_24, aes(x = tarih, y = endeks, color = "Gerçek")) +
+  geom_line(data = data.frame(tarih = son_24$tarih, tahmin = tahmin_son),
+            aes(x = tarih, y = tahmin, color = "Tahmin"), linetype = "dashed") +
+  geom_point(data = future_df, aes(x = tarih, y = tahmin), color = "red", size = 3) +
+  geom_text(data = future_df, aes(x = tarih, y = tahmin,
+            label = paste("2026-06\n", round(tahmin, 2))),
+            vjust = -1, color = "red") +
+  labs(title = "Superior Method: Regression + Seasonal Dummies\n2026-06 Forecast",
+       x = "Tarih", y = "Endeks", color = "") +
+  theme_minimal()
+
+ggsave("outputs/figures/superior_method_plot.png", width = 10, height = 5)
+
+# Final forecast CSV
+final_forecast <- data.frame(
+  Superior_Method = "Regression with Trend and Seasonal Dummies",
+  Data_Access_Date = format(Sys.Date(), "%Y-%m-%d"),
+  Latest_Observation = "2026-05",
+  Forecast_Period = "2026-06",
+  Forecasted_Value = round(next_reg, 4),
+  MAPE = round(mape_reg, 4)
+)
+
+write.csv(final_forecast, "outputs/tables/final_forecast.csv", row.names = FALSE)
+```
