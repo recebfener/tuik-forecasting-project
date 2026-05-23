@@ -567,25 +567,34 @@ write.csv(accuracy_table, "outputs/tables/accuracy_comparison.csv", row.names = 
 
 ## 15. Superior Method Selection
 
-Accuracy tablosuna bakıldığında **Regression with Trend and Seasonal Dummies** yöntemi hem en düşük MAPE değerine sahip hem de serinin trend ve mevsimsellik yapısını en iyi yakalayan yöntemdir.
+Accuracy tablosuna göre en düşük MAPE değerine sahip yöntem Multiplicative Decomposition'dır (%3.66). Seri hem güçlü bir düşüş trendi hem de belirgin mevsimsellik içermektedir. Multiplicative Decomposition bu yapıyı en iyi yakalayan yöntemdir.
 
 ```{r superior-method}
-# Superior method: Regression with Seasonal Dummies
-# 2026-06 tahmini
-cat("Superior Method: Regression with Trend and Seasonal Dummies\n")
+# Multiplicative Decomposition ile next period tahmini
+trend_son <- tail(as.numeric(decomp_mult$trend), 13)
+trend_son <- trend_son[!is.na(trend_son)]
+trend_tahmin <- tail(trend_son, 1)
+
+# Haziran mevsimsel faktörü
+seasonal_mult <- as.numeric(decomp_mult$seasonal)
+haziran_seasonal <- seasonal_mult[6]
+
+# Tahmin = trend * seasonal
+next_mult <- trend_tahmin * haziran_seasonal
+
+cat("Superior Method: Multiplicative Decomposition\n")
 cat("Latest Available Observation: 2026-05\n")
 cat("Forecast Target Period: 2026-06\n")
-cat("Forecasted Value:", round(next_reg, 4), "\n")
+cat("Forecasted Value:", round(next_mult, 4), "\n")
 cat("Data Access Date:", format(Sys.Date(), "%Y-%m-%d"), "\n")
 
 # Final forecast plot
 son_24 <- tail(veri_temiz, 24)
-tahmin_son <- tail(reg_df$tahmin, 24)
+tahmin_son <- tail(as.numeric(fitted_mult), 24)
 
 future_df <- data.frame(
   tarih = as.Date("2026-06-01"),
-  endeks = NA,
-  tahmin = next_reg
+  tahmin = next_mult
 )
 
 ggplot() +
@@ -596,7 +605,7 @@ ggplot() +
   geom_text(data = future_df, aes(x = tarih, y = tahmin,
             label = paste("2026-06\n", round(tahmin, 2))),
             vjust = -1, color = "red") +
-  labs(title = "Superior Method: Regression + Seasonal Dummies\n2026-06 Forecast",
+  labs(title = "Superior Method: Multiplicative Decomposition\n2026-06 Forecast",
        x = "Tarih", y = "Endeks", color = "") +
   theme_minimal()
 
@@ -604,12 +613,12 @@ ggsave("outputs/figures/superior_method_plot.png", width = 10, height = 5)
 
 # Final forecast CSV
 final_forecast <- data.frame(
-  Superior_Method = "Regression with Trend and Seasonal Dummies",
+  Superior_Method = "Multiplicative Decomposition",
   Data_Access_Date = format(Sys.Date(), "%Y-%m-%d"),
   Latest_Observation = "2026-05",
   Forecast_Period = "2026-06",
-  Forecasted_Value = round(next_reg, 4),
-  MAPE = round(mape_reg, 4)
+  Forecasted_Value = round(next_mult, 4),
+  MAPE = round(mape_mult, 4)
 )
 
 write.csv(final_forecast, "outputs/tables/final_forecast.csv", row.names = FALSE)
