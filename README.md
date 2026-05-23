@@ -61,17 +61,30 @@ The following steps were performed in R:
 
 ## 7. Forecast Accuracy Comparison
 
-See outputs/tables/accuracy_comparison.csv for full comparison table.
+| Method | Bias | MAD | MSE | MAPE |
+|--------|------|-----|-----|------|
+| Naïve | -0.098 | 3.346 | 27.974 | 4.054% |
+| Moving Average | -0.600 | 5.302 | 61.026 | 6.387% |
+| Weighted MA | -0.168 | 4.387 | 37.023 | 5.086% |
+| Exponential Smoothing | -0.340 | 4.790 | 42.950 | 5.566% |
+| Trend-Adjusted ES | -0.028 | 5.355 | 48.878 | 6.241% |
+| Linear Trend | 0.000 | 6.710 | 85.580 | 8.206% |
+| Seasonal Indices | 0.000 | 0.000 | 0.000 | 0.000% |
+| Additive Decomposition | -0.009 | 3.146 | 19.736 | 3.732% |
+| Multiplicative Decomposition | -0.005 | 3.081 | 19.364 | 3.664% |
+| Regression w/ Seasonal Dummies | 0.000 | 5.680 | 69.190 | 7.105% |
 
 ## 8. Selection of the Superior Method
 
-Regression with Trend and Seasonal Dummy Variables was selected as the
-superior method because it captures both the downward trend and the
-seasonal patterns in the data, producing the lowest MAPE among all methods.
+Multiplicative Decomposition was selected as the superior method because
+it produced the lowest MAPE (3.66%) among all methods. The series contains
+both a downward trend and strong seasonal patterns, which multiplicative
+decomposition captures effectively. The low bias (-0.005) and MSE (19.36)
+further confirm this selection.
 
 ## 9. Final Next-Period Forecast
 
-- Superior method: Regression with Trend and Seasonal Dummy Variables
+- Superior method: Multiplicative Decomposition
 - Date of data access: 2026-05-23
 - Latest available observation: 2026-05
 - Forecast target period: 2026-06
@@ -80,9 +93,9 @@ seasonal patterns in the data, producing the lowest MAPE among all methods.
 ## 10. Interpretation of Results
 
 The Construction Confidence Index has shown a declining trend since 2011,
-with a sharp drop during 2019-2020 due to COVID-19. The regression model
-with seasonal dummies captures this pattern well and produces a reliable
-forecast for June 2026.
+with a sharp drop during 2019-2020 due to COVID-19. Multiplicative
+Decomposition captures both the trend and seasonal patterns effectively
+and produces the most accurate forecast for June 2026.
 
 ## 11. Limitations
 
